@@ -111,7 +111,7 @@ public class LifoBlockingLimiterTest {
         // Next acquire will reject and block
         long start = System.nanoTime();
         Optional<Limiter.Listener> listener = blockingLimiter.acquire(null);
-        long duration = TimeUnit.SECONDS.toMillis(System.nanoTime() - start);
+        long duration = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start);
         Assert.assertTrue("Duration = " + duration, duration >= 1);
         Assert.assertFalse(listener.isPresent());
     }
