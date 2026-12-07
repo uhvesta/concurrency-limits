@@ -79,19 +79,22 @@ public final class BlockingLimiter<ContextT> implements Limiter<ContextT> {
         final Instant deadline = Instant.now().plus(timeout);
         synchronized (lock) {
             while (true) {
-                long timeout = Duration.between(Instant.now(), deadline).toMillis();
-                if (timeout <= 0) {
-                    return Optional.empty();
-                }
                 // Try to acquire a token and return immediately if successful
                 final Optional<Listener> listener = delegate.acquire(context);
                 if (listener.isPresent()) {
                     return listener;
                 }
-                
+
+                final Duration remaining = Duration.between(Instant.now(), deadline);
+                if (remaining.isNegative() || remaining.isZero()) {
+                    return Optional.empty();
+                }
+
                 // We have reached the limit so block until a token is released
                 try {
-                    lock.wait(timeout);
+                    long millis = remaining.toMillis();
+                    int nanos = remaining.minusMillis(millis).getNano();
+                    lock.wait(millis, nanos);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return Optional.empty();
