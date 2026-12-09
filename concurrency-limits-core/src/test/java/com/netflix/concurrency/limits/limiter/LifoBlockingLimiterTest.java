@@ -2,6 +2,7 @@ package com.netflix.concurrency.limits.limiter;
 
 import com.netflix.concurrency.limits.Limiter;
 import com.netflix.concurrency.limits.limit.SettableLimit;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Test;
 import org.slf4j.Logger;
@@ -18,6 +19,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -39,6 +41,12 @@ public class LifoBlockingLimiterTest {
             .backlogTimeout(1, TimeUnit.SECONDS)
             .build();
 
+    @After
+    public void tearDown() throws InterruptedException {
+        executor.shutdownNow();
+        executor.awaitTermination(5, TimeUnit.SECONDS);
+    }
+
     @Test
     public void blockWhenFullAndTimeout() {
         // Acquire all 4 available tokens
@@ -56,19 +64,25 @@ public class LifoBlockingLimiterTest {
     }
 
     @Test
-    public void unblockWhenFullBeforeTimeout() {
+    public void unblockWhenFullBeforeTimeout() throws InterruptedException {
         // Acquire all 4 available tokens
         List<Optional<Limiter.Listener>> listeners = acquireN(blockingLimiter, 4);
 
         // Schedule one to release in 250 msec
-        Executors.newSingleThreadScheduledExecutor().schedule(() -> listeners.get(0).get().onSuccess(), 250, TimeUnit.MILLISECONDS);
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            scheduler.schedule(() -> listeners.get(0).get().onSuccess(), 250, TimeUnit.MILLISECONDS);
 
-        // Next acquire will block for 1 second
-        long start = System.nanoTime();
-        Optional<Limiter.Listener> listener = blockingLimiter.acquire(null);
-        long duration = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-        Assert.assertTrue("Duration = " + duration, duration >= 200);
-        Assert.assertTrue(listener.isPresent());
+            // Next acquire will block for 1 second
+            long start = System.nanoTime();
+            Optional<Limiter.Listener> listener = blockingLimiter.acquire(null);
+            long duration = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            Assert.assertTrue("Duration = " + duration, duration >= 200);
+            Assert.assertTrue(listener.isPresent());
+        } finally {
+            scheduler.shutdownNow();
+            scheduler.awaitTermination(5, TimeUnit.SECONDS);
+        }
     }
 
     @Test
