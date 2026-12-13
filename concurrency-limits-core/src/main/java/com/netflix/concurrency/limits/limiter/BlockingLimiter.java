@@ -19,7 +19,6 @@ import com.netflix.concurrency.limits.Limiter;
 import com.netflix.concurrency.limits.internal.Preconditions;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Optional;
 
 /**
@@ -76,22 +75,25 @@ public final class BlockingLimiter<ContextT> implements Limiter<ContextT> {
     }
 
     private Optional<Listener> tryAcquire(ContextT context) {
-        final Instant deadline = Instant.now().plus(timeout);
+        final long deadlineNanos = System.nanoTime() + timeout.toNanos();
         synchronized (lock) {
             while (true) {
-                long timeout = Duration.between(Instant.now(), deadline).toMillis();
-                if (timeout <= 0) {
-                    return Optional.empty();
-                }
                 // Try to acquire a token and return immediately if successful
                 final Optional<Listener> listener = delegate.acquire(context);
                 if (listener.isPresent()) {
                     return listener;
                 }
-                
+
+                final long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0) {
+                    return Optional.empty();
+                }
+
                 // We have reached the limit so block until a token is released
                 try {
-                    lock.wait(timeout);
+                    final long millis = remainingNanos / 1_000_000L;
+                    final int nanos = (int) (remainingNanos % 1_000_000L);
+                    lock.wait(millis, nanos);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return Optional.empty();
