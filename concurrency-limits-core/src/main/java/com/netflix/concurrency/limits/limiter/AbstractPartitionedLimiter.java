@@ -190,6 +190,7 @@ public abstract class AbstractPartitionedLimiter<ContextT> extends AbstractLimit
     private final List<Function<ContextT, String>> partitionResolvers;
     private final AtomicInteger delayedThreads = new AtomicInteger();
     private final int maxDelayedThreads;
+    private final Object acquireLock = new Object();
 
     public AbstractPartitionedLimiter(Builder<?, ContextT> builder) {
         super(builder);
@@ -236,21 +237,25 @@ public abstract class AbstractPartitionedLimiter<ContextT> extends AbstractLimit
         // for excess capacity in each partition to allow for bursting over the limit,
         // but only if there is spare global capacity.
 
-        final boolean overLimit;
-        if (getInflight() >= getLimit()) {
-            // over global limit, so respect partition limit
-            boolean couldAcquire = partition.tryAcquire();
-            overLimit = !couldAcquire;
-        } else {
-            // we are below global limit, so no need to respect partition limit
-            partition.acquire();
-            overLimit = false;
+        final int currentInflight;
+        synchronized (acquireLock) {
+            if (getInflight() >= getLimit()) {
+                // over global limit, so respect partition limit
+                if (!partition.tryAcquire()) {
+                    currentInflight = -1;
+                } else {
+                    currentInflight = incrementAndGetInflight();
+                }
+            } else {
+                // we are below global limit, so no need to respect partition limit
+                partition.acquire();
+                currentInflight = incrementAndGetInflight();
+            }
         }
 
-        if (overLimit) {
-            if (partition.backoffMillis > 0 && delayedThreads.get() < maxDelayedThreads) {
+        if (currentInflight < 0) {
+            if (partition.backoffMillis > 0 && tryAcquireDelaySlot()) {
                 try {
-                    delayedThreads.incrementAndGet();
                     TimeUnit.MILLISECONDS.sleep(partition.backoffMillis);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -262,26 +267,24 @@ public abstract class AbstractPartitionedLimiter<ContextT> extends AbstractLimit
             return createRejectedListener();
         }
 
-        final Listener listener = createListener();
-        return Optional.of(new Listener() {
-            @Override
-            public void onSuccess() {
-                listener.onSuccess();
+        return Optional.of(createListener(currentInflight, () -> {
+            synchronized (acquireLock) {
+                decrementInflight();
                 releasePartition(partition);
             }
+        }));
+    }
 
-            @Override
-            public void onIgnore() {
-                listener.onIgnore();
-                releasePartition(partition);
+    private boolean tryAcquireDelaySlot() {
+        while (true) {
+            int current = delayedThreads.get();
+            if (current >= maxDelayedThreads) {
+                return false;
             }
-
-            @Override
-            public void onDropped() {
-                listener.onDropped();
-                releasePartition(partition);
+            if (delayedThreads.compareAndSet(current, current + 1)) {
+                return true;
             }
-        });
+        }
     }
 
     private void releasePartition(Partition partition) {
@@ -291,7 +294,9 @@ public abstract class AbstractPartitionedLimiter<ContextT> extends AbstractLimit
     @Override
     protected void onNewLimit(int newLimit) {
         super.onNewLimit(newLimit);
-        partitions.forEach((name, partition) -> partition.updateLimit(newLimit));
+        if (partitions != null) {
+            partitions.forEach((name, partition) -> partition.updateLimit(newLimit));
+        }
     }
 
     Partition getPartition(String name) {

@@ -318,4 +318,56 @@ public class AbstractPartitionedLimiterTest {
                           globalMaxInflight.get() <= LIMIT + THREAD_COUNT);
     }
 
+    @Test
+    public void concurrentAcquireDoesNotOvershootGlobalLimit() throws InterruptedException {
+        final int LIMIT = 3;
+        final int THREADS = 6;
+
+        AbstractPartitionedLimiter<String> limiter = (AbstractPartitionedLimiter<String>) TestPartitionedLimiter.newBuilder()
+                .limit(FixedLimit.of(LIMIT))
+                .partitionResolver(Function.identity())
+                .partition("batch", 0.5)
+                .partition("live", 0.5)
+                .build();
+
+        CountDownLatch startLatch = new CountDownLatch(1);
+        CountDownLatch endLatch = new CountDownLatch(THREADS);
+        AtomicInteger active = new AtomicInteger(0);
+        AtomicInteger maxActive = new AtomicInteger(0);
+        Thread[] threads = new Thread[THREADS];
+
+        for (int i = 0; i < THREADS; i++) {
+            threads[i] = new Thread(() -> {
+                try {
+                    startLatch.await();
+                    Optional<Listener> listener = limiter.acquire("batch");
+                    if (listener.isPresent()) {
+                        try {
+                            int cur = active.incrementAndGet();
+                            maxActive.updateAndGet(m -> Math.max(m, cur));
+                            Thread.yield();
+                        } finally {
+                            active.decrementAndGet();
+                            listener.get().onSuccess();
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    endLatch.countDown();
+                }
+            });
+            threads[i].start();
+        }
+
+        startLatch.countDown();
+        endLatch.await();
+        for (Thread t : threads) {
+            t.join();
+        }
+
+        Assert.assertTrue("Concurrent inflight exceeded global limit: maxActive=" + maxActive.get(),
+                maxActive.get() <= LIMIT);
+    }
+
 }
