@@ -19,6 +19,18 @@ plugins {
 // Establish version and status
 ext.githubProjectName = rootProject.name 
 
+allprojects {
+    plugins.withId('com.netflix.nebula.info-broker') {
+        infoBroker {
+            excludedManifestProperties.addAll('Build-Date', 'Build-Date-UTC')
+        }
+    }
+    tasks.withType(AbstractArchiveTask).configureEach {
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
+}
+
 subprojects {
     apply plugin: 'nebula.netflixoss'
     apply plugin: 'java-library'
