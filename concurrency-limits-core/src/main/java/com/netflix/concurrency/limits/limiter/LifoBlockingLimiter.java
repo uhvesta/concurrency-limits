@@ -196,6 +196,10 @@ public final class LifoBlockingLimiter<ContextT> implements Limiter<ContextT> {
 
         try {
             synchronized (lock) {
+                final Optional<Listener> retryListener = delegate.acquire(context);
+                if (retryListener.isPresent()) {
+                    return retryListener;
+                }
                 backlog.addFirst(event);
             }
 

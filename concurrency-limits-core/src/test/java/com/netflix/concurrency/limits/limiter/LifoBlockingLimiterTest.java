@@ -14,6 +14,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -73,17 +74,71 @@ public class LifoBlockingLimiterTest {
 
     @Test
     public void rejectWhenBacklogSizeReached() throws InterruptedException {
-        acquireNAsync(blockingLimiter, 14);
+        CountDownLatch enteredBacklog = new CountDownLatch(10);
+        LifoBlockingLimiter<Void> limiter = LifoBlockingLimiter.newBuilder(simpleLimiter)
+                .backlogSize(10)
+                .backlogTimeout(context -> {
+                    enteredBacklog.countDown();
+                    return 1_000L;
+                }, TimeUnit.MILLISECONDS)
+                .build();
 
-        // Small delay to make sure all acquire() calls have been made
-        TimeUnit.MILLISECONDS.sleep(250);
+        acquireN(limiter, 4);
+
+        for (int i = 0; i < 10; i++) {
+            executor.submit(() -> limiter.acquire(null));
+        }
+
+        Assert.assertTrue(enteredBacklog.await(5, TimeUnit.SECONDS));
 
         // Next acquire will reject with no delay
         long start = System.nanoTime();
-        Optional<Limiter.Listener> listener = blockingLimiter.acquire(null);
+        Optional<Limiter.Listener> listener = limiter.acquire(null);
         long duration = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
         Assert.assertTrue("Duration = " + duration, duration < 100);
         Assert.assertFalse(listener.isPresent());
+    }
+
+    @Test
+    public void noLostWakeupWhenPermitReleasedConcurrently() throws InterruptedException, ExecutionException {
+        LifoBlockingLimiter<Void> limiter = LifoBlockingLimiter.newBuilder(simpleLimiter)
+                .backlogSize(10)
+                .backlogTimeout(2, TimeUnit.SECONDS)
+                .build();
+
+        for (int round = 0; round < 5; round++) {
+            List<Optional<Limiter.Listener>> held = acquireN(limiter, 4);
+            Limiter.Listener toRelease = held.get(0).get();
+            CountDownLatch ready = new CountDownLatch(2);
+
+            Future<?> releaser = executor.submit(() -> {
+                ready.countDown();
+                try {
+                    ready.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                toRelease.onSuccess();
+            });
+
+            Future<Optional<Limiter.Listener>> acquirer = executor.submit(() -> {
+                ready.countDown();
+                try {
+                    ready.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return limiter.acquire(null);
+            });
+
+            releaser.get();
+            Optional<Limiter.Listener> acquired = acquirer.get();
+            Assert.assertTrue("Lost wakeup on round " + round, acquired.isPresent());
+            acquired.get().onSuccess();
+            for (int i = 1; i < held.size(); i++) {
+                held.get(i).get().onSuccess();
+            }
+        }
     }
 
     @Test
