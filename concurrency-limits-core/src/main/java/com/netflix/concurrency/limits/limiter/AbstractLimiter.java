@@ -157,29 +157,47 @@ public abstract class AbstractLimiter<ContextT> implements Limiter<ContextT> {
     }
 
     protected Listener createListener() {
+        return createListener(inFlight.incrementAndGet(), this::decrementInflight);
+    }
+
+    protected final int incrementAndGetInflight() {
+        return inFlight.incrementAndGet();
+    }
+
+    protected final void decrementInflight() {
+        inFlight.decrementAndGet();
+    }
+
+    protected final Listener createListener(int currentInflight, Runnable onRelease) {
         final long startTime = clock.getAsLong();
-        final int currentInflight = inFlight.incrementAndGet();
         return new Listener() {
             @Override
             public void onSuccess() {
-                inFlight.decrementAndGet();
-                successCounter.increment();
-
-                limitAlgorithm.onSample(startTime, clock.getAsLong() - startTime, currentInflight, false);
+                try {
+                    onRelease.run();
+                } finally {
+                    successCounter.increment();
+                    limitAlgorithm.onSample(startTime, clock.getAsLong() - startTime, currentInflight, false);
+                }
             }
 
             @Override
             public void onIgnore() {
-                inFlight.decrementAndGet();
-                ignoredCounter.increment();
+                try {
+                    onRelease.run();
+                } finally {
+                    ignoredCounter.increment();
+                }
             }
 
             @Override
             public void onDropped() {
-                inFlight.decrementAndGet();
-                droppedCounter.increment();
-
-                limitAlgorithm.onSample(startTime, clock.getAsLong() - startTime, currentInflight, true);
+                try {
+                    onRelease.run();
+                } finally {
+                    droppedCounter.increment();
+                    limitAlgorithm.onSample(startTime, clock.getAsLong() - startTime, currentInflight, true);
+                }
             }
         };
     }
