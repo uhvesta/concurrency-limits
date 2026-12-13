@@ -18,6 +18,11 @@ package com.netflix.concurrency.limits.limit.window;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
+
 
 public class ImmutablePercentileSampleWindowTest {
     private final long bigRtt = 5000;
@@ -59,5 +64,54 @@ public class ImmutablePercentileSampleWindowTest {
         window = window.addSample(bigRtt, 1, false);
         window = window.addSample(lowRtt, 1, false);
         Assert.assertEquals(bigRtt, window.getTrackedRttNanos());
+    }
+
+    @Test
+    public void concurrentAddSampleDoesNotLoseMaxRtt() throws InterruptedException {
+        final int threads = 4;
+        final AtomicReference<SampleWindow> ref =
+                new AtomicReference<>(new ImmutablePercentileSampleWindow(0.999, threads));
+        final CountDownLatch start = new CountDownLatch(1);
+        final CountDownLatch done = new CountDownLatch(threads);
+        final List<Thread> workers = new ArrayList<>(threads);
+        for (int i = 1; i <= threads; i++) {
+            final long rtt = i * 100L;
+            Thread t = new Thread(() -> {
+                try {
+                    start.await();
+                    ref.updateAndGet(w -> w.addSample(rtt, 1, false));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            });
+            workers.add(t);
+            t.start();
+        }
+        start.countDown();
+        done.await();
+        for (Thread t : workers) {
+            t.join();
+        }
+        SampleWindow result = ref.get();
+        Assert.assertEquals(threads, result.getSampleCount());
+        Assert.assertEquals(threads * 100L, result.getTrackedRttNanos());
+    }
+
+    @Test
+    public void addSampleDoesNotMutatePriorSnapshot() {
+        SampleWindow base = new ImmutablePercentileSampleWindow(0.999, 10);
+        SampleWindow branchA = base.addSample(lowRtt, 1, false);
+        SampleWindow branchB = base.addSample(bigRtt, 1, false);
+        Assert.assertEquals(lowRtt, branchA.getTrackedRttNanos());
+        Assert.assertEquals(bigRtt, branchB.getTrackedRttNanos());
+    }
+
+    @Test
+    public void singleSampleLowPercentileDoesNotThrow() {
+        SampleWindow window = new ImmutablePercentileSampleWindow(0.1, 10)
+                .addSample(moderateRtt, 1, false);
+        Assert.assertEquals(moderateRtt, window.getTrackedRttNanos());
     }
 }

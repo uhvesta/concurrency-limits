@@ -17,13 +17,23 @@ package com.netflix.concurrency.limits.limit.window;
 
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLongArray;
 
 class ImmutablePercentileSampleWindow implements SampleWindow {
+    private static final class SampleNode {
+        private final long rtt;
+        private final SampleNode prev;
+
+        private SampleNode(long rtt, SampleNode prev) {
+            this.rtt = rtt;
+            this.prev = prev;
+        }
+    }
+
     private final long minRtt;
     private final int maxInFlight;
     private final boolean didDrop;
-    private final AtomicLongArray observedRtts;
+    private final SampleNode head;
+    private final int maxWindowSize;
     private final int sampleCount;
     private final double percentile;
 
@@ -31,7 +41,8 @@ class ImmutablePercentileSampleWindow implements SampleWindow {
         this.minRtt = Long.MAX_VALUE;
         this.maxInFlight = 0;
         this.didDrop = false;
-        this.observedRtts = new AtomicLongArray(windowSize);
+        this.head = null;
+        this.maxWindowSize = windowSize;
         this.sampleCount = 0;
         this.percentile = percentile;
     }
@@ -40,29 +51,31 @@ class ImmutablePercentileSampleWindow implements SampleWindow {
             long minRtt,
             int maxInFlight,
             boolean didDrop,
-            AtomicLongArray observedRtts,
+            SampleNode head,
+            int maxWindowSize,
             int sampleCount,
             double percentile
     ) {
         this.minRtt = minRtt;
         this.maxInFlight = maxInFlight;
         this.didDrop = didDrop;
-        this.observedRtts = observedRtts;
+        this.head = head;
+        this.maxWindowSize = maxWindowSize;
         this.sampleCount = sampleCount;
         this.percentile = percentile;
     }
 
     @Override
     public ImmutablePercentileSampleWindow addSample(long rtt, int inflight, boolean didDrop) {
-        if (sampleCount >= observedRtts.length()) {
+        if (sampleCount >= maxWindowSize) {
             return this;
         }
-        observedRtts.set(sampleCount, rtt);
         return new ImmutablePercentileSampleWindow(
                 Math.min(minRtt, rtt),
                 Math.max(inflight, this.maxInFlight),
                 this.didDrop || didDrop,
-                observedRtts,
+                new SampleNode(rtt, head),
+                maxWindowSize,
                 sampleCount + 1,
                 percentile
         );
@@ -79,13 +92,15 @@ class ImmutablePercentileSampleWindow implements SampleWindow {
             return 0;
         }
         long[] copyOfObservedRtts = new long[sampleCount];
-        for (int i = 0; i < sampleCount; i++) {
-            copyOfObservedRtts[i] = observedRtts.get(i);
+        SampleNode cursor = head;
+        for (int i = sampleCount - 1; i >= 0; i--) {
+            copyOfObservedRtts[i] = cursor.rtt;
+            cursor = cursor.prev;
         }
         Arrays.sort(copyOfObservedRtts);
 
         int rttIndex = (int) Math.round(sampleCount * percentile);
-        int zeroBasedRttIndex = rttIndex - 1;
+        int zeroBasedRttIndex = Math.max(0, Math.min(sampleCount - 1, rttIndex - 1));
         return copyOfObservedRtts[zeroBasedRttIndex];
     }
 
